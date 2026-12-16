@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 from .pricing import DEFAULT_PRICING
 from .search import search_messages
 from .stats import compute_stats
+from .style import Theme, emit
 
 INDEX_HTML = """<!doctype html>
 <html lang="en">
@@ -209,30 +210,36 @@ class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
-def run_web(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> int:
+def _web_error(message: str, hint: str, color: str = "auto") -> int:
+    theme = Theme(color)
+    emit(sys.stderr, f"{theme.error()} {message}\n{hint}\n")
+    return 2
+
+
+def run_web(db_path: str, host: str = "127.0.0.1", port: int = 8765, color: str = "auto") -> int:
     """Serve the dashboard on a loopback address only."""
     if host not in ("127.0.0.1", "localhost", "::1"):
-        print(
-            f"error: host {host!r} is not a loopback address; agentlog web only binds loopback\n"
+        return _web_error(
+            f"host {host!r} is not a loopback address; agentlog web only binds loopback",
             "Try: agentlog web --host 127.0.0.1 (or --host ::1)",
-            file=sys.stderr,
-            flush=True,
+            color,
         )
-        return 2
     if not isinstance(port, int) or not 0 <= port <= 65535:
-        print(
-            f"error: invalid port {port!r}; expected an integer in 0..65535",
-            file=sys.stderr,
-            flush=True,
+        return _web_error(
+            f"invalid port {port!r}; expected an integer in 0..65535",
+            "Try: agentlog web --port 8000 (or --port 0 to let the OS pick a free port)",
+            color,
         )
-        return 2
     bind_host = "::1" if host == "::1" else "127.0.0.1"
     server_cls = _IPv6ThreadingHTTPServer if bind_host == "::1" else ThreadingHTTPServer
     try:
         server = server_cls((bind_host, int(port)), make_handler(db_path))
     except OSError as exc:
-        print(f"error: cannot bind {bind_host}:{port}: {exc}", file=sys.stderr, flush=True)
-        return 1
+        return _web_error(
+            f"cannot bind {bind_host}:{port}: {exc}",
+            "Try: agentlog web --port 0 to pick a free port, or stop the process using that port",
+            color,
+        )
     actual_port = server.server_address[1]
     display_host = f"[{bind_host}]" if ":" in bind_host else bind_host
     print(f"agentlog web: http://{display_host}:{actual_port}", flush=True)

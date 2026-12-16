@@ -234,7 +234,7 @@ class ToleranceTest(unittest.TestCase):
         empty.mkdir()
         db = self.tmp / "e.db"
         idx = self._index(empty, db)
-        self.assertEqual(idx, {"sessions": 0, "messages": 0, "files": 0, "warnings": 0})
+        self.assertEqual(idx, {"sessions": 0, "messages": 0, "warnings": 0})
         proc = run_cli("search", "anything", "--db", str(db), "--json")
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(json.loads(proc.stdout)["count"], 0)

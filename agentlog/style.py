@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 RESET = "\x1b[0m"
@@ -15,6 +16,23 @@ MAGENTA = "\x1b[35m"
 HIGHLIGHT = "\x1b[1;33m"
 
 _ICON_PROBE = "✔⚠✖…·─"
+
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"               # CSI sequences (colors, cursor moves)
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"    # OSC sequences (titles, hyperlinks)
+    r"|\x1b[@-Z\\-_]"                         # other 2-byte ESC sequences
+)
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def sanitize(text) -> str:
+    """Strip terminal escape sequences and control characters from untrusted text.
+
+    Newlines and tabs are preserved; everything else in C0/C1/DEL is dropped so
+    source logs can never inject raw ESC bytes into human-readable CLI output.
+    """
+    cleaned = _ANSI_RE.sub("", str(text))
+    return _CTRL_RE.sub("", cleaned)
 
 
 def _target_encoding(stream) -> str:

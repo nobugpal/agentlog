@@ -14,7 +14,7 @@ from . import db as dbmod
 from .pricing import load_pricing
 from .search import MAX_LIMIT, search_messages
 from .stats import compute_stats
-from .style import Theme, emit
+from .style import Theme, emit, sanitize
 from .web import run_web
 
 DEFAULT_DB = str(Path.home() / ".agentlog" / "index.db")
@@ -71,9 +71,9 @@ def _limit_type(value: str) -> int:
 
 def _fail(message: str, hint: str | None = None, code: int = 1, theme: Theme | None = None) -> int:
     t = theme or Theme("auto")
-    emit(sys.stderr, f"{t.error()} {message}\n")
+    emit(sys.stderr, f"{t.error()} {sanitize(message)}\n")
     if hint:
-        emit(sys.stderr, f"{hint}\n")
+        emit(sys.stderr, f"{sanitize(hint)}\n")
     return code
 
 
@@ -113,20 +113,21 @@ def _print_index_human(result: dict, db_path: str, elapsed: float, theme: Theme)
         f"  {theme.cyan('files')}     {result.get('files', 0)}",
         f"  {theme.cyan('warnings')}  {warnings}",
         f"  {theme.cyan('elapsed')}   {_format_elapsed(elapsed)}",
-        f"  {theme.cyan('database')}  {db_path}",
+        f"  {theme.cyan('database')}  {sanitize(db_path)}",
     ]
     emit(sys.stdout, "\n".join(lines) + "\n")
 
 
 def _render_snippet(snippet: str, theme: Theme) -> str:
+    clean = sanitize(snippet or "")
     if theme.color:
-        return _MARK_RE.sub(lambda m: theme.highlight(m.group(1)), snippet or "")
-    return _MARK_RE.sub(lambda m: m.group(1), snippet or "")
+        return _MARK_RE.sub(lambda m: theme.highlight(m.group(1)), clean)
+    return _MARK_RE.sub(lambda m: m.group(1), clean)
 
 
 def _print_search_human(result: dict, theme: Theme) -> None:
     hits = result.get("hits", [])
-    query = result.get("query", "")
+    query = sanitize(result.get("query", ""))
     if not hits:
         emit(sys.stdout, f"{theme.warn()} No matches for {query!r}.\n")
         emit(
@@ -137,13 +138,13 @@ def _print_search_human(result: dict, theme: Theme) -> None:
         return
     lines: list[str] = []
     for hit in hits:
-        tool = theme.cyan(f"[{hit['tool']}]")
-        meta = theme.dim(f"{hit['timestamp']} ({hit['role']})")
-        lines.append(f"{tool} {meta} {hit['project']}")
+        tool = theme.cyan(f"[{sanitize(hit['tool'])}]")
+        meta = theme.dim(f"{sanitize(hit['timestamp'])} ({sanitize(hit['role'])})")
+        lines.append(f"{tool} {meta} {sanitize(hit['project'])}")
         lines.append(f"  {_render_snippet(hit.get('snippet', ''), theme)}")
         for block in hit.get("code_blocks", []):
             lines.append(f"  {theme.dim('```')}")
-            for line in block.splitlines():
+            for line in sanitize(block).splitlines():
                 lines.append(f"  {line}")
             lines.append(f"  {theme.dim('```')}")
         lines.append("")
@@ -158,7 +159,7 @@ def _print_stats_human(stats: dict, theme: Theme) -> None:
     )
     lines = [theme.bold(header), theme.dim("-" * len(header))]
     for row in stats.get("by_tool", []):
-        tool = theme.cyan(f"{row['tool']:<12}")
+        tool = theme.cyan(f"{sanitize(row['tool']):<12}")
         cost = theme.green(f"{'$' + format(row['cost_usd'], '.6f'):>13}")
         lines.append(
             f"{tool}{row['sessions']:>9}{row['messages']:>9}"
@@ -180,7 +181,7 @@ def _print_stats_human(stats: dict, theme: Theme) -> None:
     lines.append("")
     lines.append(theme.bold("By project:"))
     for row in stats.get("by_project", []):
-        project = theme.magenta(f"{row['project']:<32}")
+        project = theme.magenta(f"{sanitize(row['project']):<32}")
         tokens = row["input_tokens"] + row["output_tokens"] + row["cache_read_tokens"] + row["cache_write_tokens"]
         lines.append(
             f"  {project} sessions={row['sessions']} messages={row['messages']} "
@@ -189,7 +190,7 @@ def _print_stats_human(stats: dict, theme: Theme) -> None:
     lines.append("")
     lines.append(theme.bold("By day:"))
     for row in stats.get("by_day", []):
-        day = theme.magenta(f"{row['day']}")
+        day = theme.magenta(f"{sanitize(row['day'])}")
         lines.append(
             f"  {day}  sessions={row['sessions']} messages={row['messages']} "
             f"cost=${row['cost_usd']:.6f}"
@@ -318,7 +319,13 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elapsed = time.perf_counter() - started
             if args.json:
-                _print_json(result)
+                _print_json(
+                    {
+                        "sessions": result["sessions"],
+                        "messages": result["messages"],
+                        "warnings": result["warnings"],
+                    }
+                )
             else:
                 _print_index_human(result, args.db, elapsed, theme)
             return 0
@@ -368,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "web":
-            return run_web(args.db, host=args.host, port=args.port)
+            return run_web(args.db, host=args.host, port=args.port, color=args.color)
     except (sqlite3.Error, OSError) as exc:
         return _fail(
             f"{exc}",
