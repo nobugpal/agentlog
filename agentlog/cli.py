@@ -10,7 +10,7 @@ from pathlib import Path
 from . import __version__
 from . import db as dbmod
 from .pricing import load_pricing
-from .search import search_messages
+from .search import MAX_LIMIT, search_messages
 from .stats import compute_stats
 from .web import run_web
 
@@ -24,6 +24,32 @@ def _configure_stdio() -> None:
             stream.reconfigure(errors="replace")  # type: ignore[attr-defined]
         except (AttributeError, ValueError):
             pass
+
+
+def _print_json(payload) -> None:
+    """Emit JSON as UTF-8 bytes so console code pages (e.g. cp1252) never replace text."""
+    text = json.dumps(payload, ensure_ascii=False) + "\n"
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is None:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        return
+    try:
+        sys.stdout.flush()
+    except (AttributeError, ValueError):
+        pass
+    buf.write(text.encode("utf-8"))
+    buf.flush()
+
+
+def _limit_type(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"must be an integer (got {value!r})") from exc
+    if not 1 <= number <= MAX_LIMIT:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_LIMIT} (got {number})")
+    return number
 
 
 def _default_sources() -> list[str]:
@@ -129,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--project", help="Case-sensitive project substring filter")
     p_search.add_argument("--since", help="Start bound (YYYY-MM-DD or ISO8601, UTC)")
     p_search.add_argument("--until", help="End bound (YYYY-MM-DD includes the whole day, or ISO8601)")
-    p_search.add_argument("--limit", type=int, default=20, help="Maximum hits (default: 20)")
+    p_search.add_argument("--limit", type=_limit_type, default=20, help=f"Maximum hits, 1..{MAX_LIMIT} (default: 20)")
     p_search.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
     p_stats = sub.add_parser("stats", help="Show token usage and estimated cost statistics")
@@ -159,25 +185,26 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: source not found: {exc}", file=sys.stderr)
                 return 1
             if args.json:
-                print(json.dumps(result))
+                _print_json(result)
             else:
                 _print_index_human(result, args.db)
             return 0
 
         if args.command == "search":
-            if args.limit < 0:
-                parser.error("argument --limit: must be >= 0")
-            result = search_messages(
-                args.db,
-                args.query,
-                tool=args.tool,
-                project=args.project,
-                since=args.since,
-                until=args.until,
-                limit=args.limit,
-            )
+            try:
+                result = search_messages(
+                    args.db,
+                    args.query,
+                    tool=args.tool,
+                    project=args.project,
+                    since=args.since,
+                    until=args.until,
+                    limit=args.limit,
+                )
+            except ValueError as exc:
+                parser.error(str(exc))
             if args.json:
-                print(json.dumps(result, ensure_ascii=False))
+                _print_json(result)
             else:
                 _print_search_human(result)
             return 0
@@ -190,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             stats = compute_stats(args.db, pricing)
             if args.json:
-                print(json.dumps(stats))
+                _print_json(stats)
             else:
                 _print_stats_human(stats)
             return 0

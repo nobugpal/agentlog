@@ -336,6 +336,16 @@ class WebDashboardTest(unittest.TestCase):
         _, _, body = self._get(base, "/api/search?q=orders&limit=-1")
         self.assertEqual(json.loads(body)["count"], 0)
 
+        status, _, body = self._get(base, "/api/search?q=orders&limit=9223372036854775808")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(json.loads(body)["count"], 1)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get(base, "/api/search?q=orders&since=bad-date")
+        self.assertEqual(ctx.exception.code, 400)
+        err = json.loads(ctx.exception.read().decode("utf-8", "replace"))
+        self.assertIn("invalid date", err["error"].lower())
+
         status, ctype, body = self._get(base, "/api/stats")
         self.assertEqual(status, 200)
         self.assertIn("application/json", ctype.lower())
