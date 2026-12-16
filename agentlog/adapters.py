@@ -12,13 +12,18 @@ _AIDER_START_RE = re.compile(r"^#\s*aider chat started at\s+(\d{4}-\d{2}-\d{2})[
 _CODEX_META_RE = re.compile(r'"type"\s*:\s*"session_meta"')
 
 
-def normalize_ts(value) -> str | None:
-    """Normalize an ISO8601-ish timestamp to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`."""
+def _normalize_ts(value) -> tuple[str | None, int]:
+    """Normalize an ISO8601-ish timestamp to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+
+    Returns (normalized_or_raw, warning_delta). Parse failures and UTC-conversion
+    overflow (e.g. year 1 with a positive offset) fall back to the raw string and
+    count one warning instead of aborting indexing.
+    """
     if value is None:
-        return None
+        return None, 0
     s = str(value).strip()
     if not s:
-        return None
+        return None, 0
     try:
         if s.endswith(("Z", "z")):
             s = s[:-1] + "+00:00"
@@ -28,9 +33,15 @@ def normalize_ts(value) -> str | None:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         dt = dt.astimezone(timezone.utc)
-        return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
-    except ValueError:
-        return s
+        normalized = dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+        return normalized, 0
+    except (ValueError, OverflowError):
+        return str(value).strip(), 1
+
+
+def normalize_ts(value) -> str | None:
+    """Normalize an ISO8601-ish timestamp to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`."""
+    return _normalize_ts(value)[0]
 
 
 def extract_code_blocks(text: str | None) -> list[str]:
@@ -148,7 +159,8 @@ def parse_claude(text: str, source_file: str) -> tuple[list[dict], int]:
 
         native_id = str(obj.get("sessionId") or "unknown")
         cwd = obj.get("cwd") or ""
-        ts = normalize_ts(obj.get("timestamp"))
+        ts, bad_ts = _normalize_ts(obj.get("timestamp"))
+        warnings += bad_ts
         sess = sessions.get(native_id)
         if sess is None:
             sess = {
@@ -215,12 +227,15 @@ def parse_codex(text: str, source_file: str) -> tuple[list[dict], int]:
         payload = obj.get("payload")
         if not isinstance(payload, dict):
             payload = {}
-        ts = normalize_ts(obj.get("timestamp"))
+        ts, bad_ts = _normalize_ts(obj.get("timestamp"))
+        warnings += bad_ts
 
         if typ == "session_meta":
             native_id = str(payload.get("id") or native_id) if (payload.get("id") or native_id) else None
             project = payload.get("cwd") or project
-            started_at = normalize_ts(payload.get("timestamp")) or started_at or ts
+            payload_ts, bad_payload_ts = _normalize_ts(payload.get("timestamp"))
+            warnings += bad_payload_ts
+            started_at = payload_ts or started_at or ts
         elif typ == "turn_context":
             model = payload.get("model") or model
             project = payload.get("cwd") or project
@@ -295,7 +310,10 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
     """Parse a Gemini CLI single-JSON session file. Returns (sessions, warnings)."""
     native_id = str(data.get("sessionId") or source_file)
     project = str(data.get("projectHash") or data.get("cwd") or "")
-    started_at = normalize_ts(data.get("startTime")) or "1970-01-01T00:00:00.000Z"
+    warnings = 0
+    started_at, bad_start = _normalize_ts(data.get("startTime"))
+    warnings += bad_start
+    started_at = started_at or "1970-01-01T00:00:00.000Z"
     session_model = str(data.get("model") or "")
     tokens = _empty_tokens()
     messages: list[dict] = []
@@ -311,7 +329,9 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
         body = _gemini_content_text(msg.get("content")).strip()
         if not body:
             continue
-        ts = normalize_ts(msg.get("timestamp")) or started_at
+        msg_ts, bad_msg_ts = _normalize_ts(msg.get("timestamp"))
+        warnings += bad_msg_ts
+        ts = msg_ts or started_at
         msg_model = msg.get("model")
         if msg_model and not session_model:
             session_model = str(msg_model)
@@ -332,7 +352,7 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
         "source_file": source_file,
         "messages": messages,
     }
-    return [session], 0
+    return [session], warnings
 
 
 def parse_aider(text: str, source_file: str) -> tuple[list[dict], int]:
