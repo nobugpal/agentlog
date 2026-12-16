@@ -48,7 +48,7 @@ _MAX_SQLITE_INT = 2**63 - 1
 
 
 def _as_int(value) -> int:
-    """Coerce a token count defensively; malformed or out-of-range values count as zero."""
+    """Coerce a token count defensively; malformed, negative or out-of-range values count as zero."""
     if isinstance(value, bool):
         return 0
     try:
@@ -65,6 +65,11 @@ def _as_int(value) -> int:
     if not 0 <= number <= _MAX_SQLITE_INT:
         return 0
     return number
+
+
+def _clamp_add(current: int, value) -> int:
+    """Accumulate a token count, clamping the session total at SQLite's INT64_MAX."""
+    return min(current + _as_int(value), _MAX_SQLITE_INT)
 
 
 def _empty_tokens() -> dict[str, int]:
@@ -167,10 +172,10 @@ def parse_claude(text: str, source_file: str) -> tuple[list[dict], int]:
         usage = msg.get("usage")
         if isinstance(usage, dict):
             tok = sess["tokens"]
-            tok["input"] += _as_int(usage.get("input_tokens"))
-            tok["output"] += _as_int(usage.get("output_tokens"))
-            tok["cache_read"] += _as_int(usage.get("cache_read_input_tokens"))
-            tok["cache_write"] += _as_int(usage.get("cache_creation_input_tokens"))
+            tok["input"] = _clamp_add(tok["input"], usage.get("input_tokens"))
+            tok["output"] = _clamp_add(tok["output"], usage.get("output_tokens"))
+            tok["cache_read"] = _clamp_add(tok["cache_read"], usage.get("cache_read_input_tokens"))
+            tok["cache_write"] = _clamp_add(tok["cache_write"], usage.get("cache_creation_input_tokens"))
         sess["messages"].append(_make_message(role, ts or sess["started_at"], body))
 
     result = list(sessions.values())
@@ -312,9 +317,9 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
             session_model = str(msg_model)
         tk = msg.get("tokens")
         if isinstance(tk, dict):
-            tokens["input"] += _as_int(tk.get("input"))
-            tokens["output"] += _as_int(tk.get("output"))
-            tokens["cache_read"] += _as_int(tk.get("cached"))
+            tokens["input"] = _clamp_add(tokens["input"], tk.get("input"))
+            tokens["output"] = _clamp_add(tokens["output"], tk.get("output"))
+            tokens["cache_read"] = _clamp_add(tokens["cache_read"], tk.get("cached"))
         messages.append(_make_message(role, ts, body))
 
     session = {

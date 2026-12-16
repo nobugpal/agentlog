@@ -164,15 +164,26 @@ def make_handler(db_path: str):
                 except (sqlite3.Error, OSError) as exc:
                     self._send(500, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
                     return
-                self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
+                self._send(
+                    200,
+                    json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                    "application/json; charset=utf-8",
+                )
                 return
             if parsed.path == "/api/stats":
                 try:
                     payload = compute_stats(db_path, DEFAULT_PRICING)
+                except ValueError as exc:
+                    self._send(500, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
+                    return
                 except (sqlite3.Error, OSError) as exc:
                     self._send(500, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
                     return
-                self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
+                self._send(
+                    200,
+                    json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                    "application/json; charset=utf-8",
+                )
                 return
             self._send(404, "not found", "text/plain; charset=utf-8")
 

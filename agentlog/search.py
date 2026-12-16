@@ -29,11 +29,13 @@ def _parse_bound(value: str, is_until: bool = False) -> str | None:
         candidate = candidate.replace(" ", "T", 1)
     try:
         dt = datetime.fromisoformat(candidate)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"invalid date {value!r}: out of range") from exc
     except ValueError as exc:
         raise ValueError(f"invalid date {value!r}: expected YYYY-MM-DD or ISO8601") from exc
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    dt = dt.astimezone(timezone.utc)
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
 
 
@@ -54,8 +56,13 @@ def search_messages(
     until: str | None = None,
     limit: int | None = 20,
 ) -> dict:
-    """Run an FTS5 search and return the CLI/JSON contract payload."""
+    """Run an FTS5 search and return the CLI/JSON contract payload.
+
+    Raises ValueError for unparseable --since/--until bounds (validated even when query is empty).
+    """
     result = {"query": query or "", "count": 0, "hits": []}
+    since_ts = _parse_bound(since) if since else None
+    until_ts = _parse_bound(until, is_until=True) if until else None
     fts_query = build_fts_query(query or "")
     if fts_query is None:
         return result
@@ -68,8 +75,6 @@ def search_messages(
     if project:
         clauses.append("instr(m.project, ?) > 0")
         params.append(project)
-    since_ts = _parse_bound(since) if since else None
-    until_ts = _parse_bound(until, is_until=True) if until else None
     if since_ts:
         clauses.append("m.ts >= ?")
         params.append(since_ts)
