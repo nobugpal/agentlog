@@ -368,7 +368,7 @@ class ReviewR2Test(unittest.TestCase):
         db = self.tmp / "g7.db"
         with mock.patch.object(Path, "read_text", fake_read_text):
             idx = dbmod.index_sources(str(db), [str(src)])
-        self.assertEqual(idx, {"sessions": 1, "messages": 1, "warnings": 1})
+        self.assertEqual(idx, {"sessions": 1, "messages": 1, "files": 2, "warnings": 1})
         self.assertEqual(search_messages(str(db), "sigma")["count"], 1)
 
 

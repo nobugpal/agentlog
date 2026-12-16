@@ -31,6 +31,8 @@ INDEX_HTML = """<!doctype html>
   .hit { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
   .meta { color: var(--muted); font-size: .8rem; margin-bottom: 4px; }
   .snippet { white-space: pre-wrap; word-break: break-word; }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .error { color: #c0392b; padding: 12px 0; }
   mark { background: #ffd54f; color: #111; border-radius: 2px; }
   pre { border: 1px solid var(--border); border-radius: 6px; padding: 8px; overflow: auto; }
   table { border-collapse: collapse; width: 100%; font-size: .85rem; }
@@ -55,7 +57,7 @@ INDEX_HTML = """<!doctype html>
   <button type="submit">Search</button>
 </form>
 <div id="status" class="sub"></div>
-<div id="results"></div>
+<div id="results"><p class="empty">No matches yet — type a query above to search your sessions.</p></div>
 <h2>Stats</h2>
 <div id="stats">Loading…</div>
 <script>
@@ -82,6 +84,12 @@ async function runSearch() {
   statusEl.textContent = 'Searching…';
   try {
     const data = await getJson('/api/search?' + params.toString());
+    if (!data.hits || data.hits.length === 0) {
+      statusEl.textContent = '0 hits for ' + JSON.stringify(data.query);
+      results.innerHTML = '<p class="empty">No matches for ' + esc(JSON.stringify(data.query)) +
+        '. Try different keywords or clear filters.</p>';
+      return;
+    }
     statusEl.textContent = data.count + ' hit(s) for ' + JSON.stringify(data.query);
     results.innerHTML = data.hits.map(h =>
       '<div class="hit"><div class="meta">[' + esc(h.tool) + '] ' + esc(h.timestamp) +
@@ -92,7 +100,7 @@ async function runSearch() {
     ).join('');
   } catch (err) {
     statusEl.textContent = 'Search failed: ' + err.message;
-    results.innerHTML = '';
+    results.innerHTML = '<p class="error">Search failed: ' + esc(err.message) + '</p>';
   }
 }
 form.addEventListener('submit', ev => { ev.preventDefault(); runSearch(); });
@@ -185,7 +193,11 @@ def make_handler(db_path: str):
                     "application/json; charset=utf-8",
                 )
                 return
-            self._send(404, "not found", "text/plain; charset=utf-8")
+            self._send(
+                404,
+                json.dumps({"error": "not found", "path": parsed.path}),
+                "application/json; charset=utf-8",
+            )
 
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             pass
@@ -201,7 +213,8 @@ def run_web(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> int:
     """Serve the dashboard on a loopback address only."""
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(
-            f"error: host {host!r} is not a loopback address; agentlog web only binds loopback",
+            f"error: host {host!r} is not a loopback address; agentlog web only binds loopback\n"
+            "Try: agentlog web --host 127.0.0.1 (or --host ::1)",
             file=sys.stderr,
             flush=True,
         )

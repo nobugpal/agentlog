@@ -187,4 +187,9 @@ def index_sources(db_path: str | Path, sources: list[str]) -> dict[str, int]:
     finally:
         conn.close()
 
-    return {"sessions": total_sessions, "messages": total_messages, "warnings": total_warnings}
+    return {
+        "sessions": total_sessions,
+        "messages": total_messages,
+        "files": len(seen_files),
+        "warnings": total_warnings,
+    }
