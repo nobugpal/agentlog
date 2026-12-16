@@ -1,0 +1,22 @@
+{
+  "sessionId": "33333333-3333-3333-3333-333333333333",
+  "projectHash": "abc123",
+  "startTime": "2026-12-03T08:00:00.000Z",
+  "lastUpdated": "2026-12-03T08:05:00.000Z",
+  "messages": [
+    {
+      "id": "g1",
+      "timestamp": "2026-12-03T08:00:01.000Z",
+      "type": "user",
+      "content": "Why is the webpack bundle so large? Analyze webpack output."
+    },
+    {
+      "id": "g2",
+      "timestamp": "2026-12-03T08:00:05.000Z",
+      "type": "gemini",
+      "content": "Run the analyzer:\n```bash\nnpx webpack-bundle-analyzer dist/stats.json\n```",
+      "model": "gemini-2.5-pro",
+      "tokens": {"input": 800, "output": 250, "cached": 100, "thoughts": 50, "tool": 0, "total": 1200}
+    }
+  ]
+}
