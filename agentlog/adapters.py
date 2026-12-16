@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,12 +44,27 @@ def extract_code_blocks(text: str | None) -> list[str]:
     return blocks
 
 
+_MAX_SQLITE_INT = 2**63 - 1
+
+
 def _as_int(value) -> int:
-    """Coerce a token count defensively; malformed values count as zero."""
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
+    """Coerce a token count defensively; malformed or out-of-range values count as zero."""
+    if isinstance(value, bool):
         return 0
+    try:
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                return 0
+            number = int(value)
+        elif isinstance(value, str):
+            number = int(value.strip() or 0)
+        else:
+            number = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not 0 <= number <= _MAX_SQLITE_INT:
+        return 0
+    return number
 
 
 def _empty_tokens() -> dict[str, int]:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -157,6 +158,9 @@ def make_handler(db_path: str):
                         until=one("until") or None,
                         limit=limit,
                     )
+                except ValueError as exc:
+                    self._send(400, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
+                    return
                 except (sqlite3.Error, OSError) as exc:
                     self._send(500, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
                     return
@@ -178,6 +182,10 @@ def make_handler(db_path: str):
     return Handler
 
 
+class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 def run_web(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> int:
     """Serve the dashboard on a loopback address only."""
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -195,8 +203,9 @@ def run_web(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> int:
         )
         return 2
     bind_host = "::1" if host == "::1" else "127.0.0.1"
+    server_cls = _IPv6ThreadingHTTPServer if bind_host == "::1" else ThreadingHTTPServer
     try:
-        server = ThreadingHTTPServer((bind_host, int(port)), make_handler(db_path))
+        server = server_cls((bind_host, int(port)), make_handler(db_path))
     except OSError as exc:
         print(f"error: cannot bind {bind_host}:{port}: {exc}", file=sys.stderr, flush=True)
         return 1
