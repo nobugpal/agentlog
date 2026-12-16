@@ -115,9 +115,21 @@ flowchart LR
 
 ---
 
+## Terminal Experience: Colors & Accessibility
+
+- **Global `--color {auto,always,never}`** (placed before the subcommand, e.g. `agentlog --color always stats`):
+  - `auto` *(default)*: enables ANSI colors and Unicode status icons (`✔`, `⚠`, `✖`) when `stdout` is an interactive TTY and `NO_COLOR` is unset; automatically degrades to plain text (no ANSI escapes) when piped or redirected.
+  - `always`: forces ANSI colors and icons even in non-TTY pipes.
+  - `never`: disables ANSI colors and emits plain text.
+- **`NO_COLOR` support:** Setting `NO_COLOR=1` disables ANSI styling in `auto` mode.
+- **Strict `--json` purity:** Regardless of `--color`, `FORCE_COLOR`, or `NO_COLOR`, `--json` always writes a single strict JSON document (`allow_nan=False`) to `stdout` with no ANSI escape codes, no icons, and no extra lines.
+- **Legacy Windows encoding fallback (`cp1252` / `ascii`):** When `stdout` cannot encode Unicode icons, human-readable output automatically falls back to ASCII markers (`[ok]`, `[warn]`, `[error]`) without crashing or emitting `?` replacement characters.
+
+---
+
 ## Real Terminal Examples
 
-All outputs below were captured directly from running `agentlog` against the repository's sample fixtures (`acceptance/fixtures/sources` and `acceptance/pricing.json`):
+All outputs below were captured directly in plain-text mode (`--color never` / non-TTY pipe) against `acceptance/fixtures/sources` and `acceptance/pricing.json`. When run interactively in a TTY (or with `--color always` once UX styling is enabled), `agentlog index` displays a styled summary (`✔` / `⚠`, `sessions`, `messages`, `files`, `warnings`, `elapsed`), `agentlog search` highlights matched terms in ANSI color, and `agentlog stats` renders a colorized breakdown table:
 
 ````console
 $ agentlog index --source acceptance/fixtures/sources --db /tmp/agentlog.db
@@ -170,10 +182,14 @@ By day:
 
 ### Error & Warning Contract
 
-- **Missing `--source` path:** `agentlog index` exits `1` with `source not found` on `stderr`.
-- **Pricing errors:** If `--pricing` cannot be read, `agentlog stats` exits `1` with `cannot read pricing file` on `stderr`; invalid pricing field types or overflowing rates/costs exit `1` or `2` with a diagnostic on `stderr` and empty `stdout`.
-- **Invalid `--since` / `--until`:** Unparseable dates or timezone conversion overflows (including with an empty query) exit `2` with `invalid date` on `stderr`; the `agentlog web` `/api/search` endpoint returns HTTP `400`.
+Errors in human or `--json` mode never print raw Python tracebacks; `stderr` includes actionable `Try:` or `Example:` next-step guidance:
+
+- **No arguments / unknown subcommand:** Running `agentlog` with no subcommand or an unknown command prints `usage:` and `Examples:` to `stderr` and exits `2`.
+- **Missing `--source` path:** `agentlog index` exits `1` with `source not found` and a `Try:` suggestion on `stderr`.
+- **Pricing errors:** If `--pricing` cannot be read, `agentlog stats` exits `1` with `cannot read pricing file` on `stderr`; invalid pricing field types or overflowing rates/costs exit `1` or `2` with a diagnostic + `Example:` JSON snippet on `stderr` and empty `stdout`.
+- **Invalid `--since` / `--until`:** Unparseable dates or timezone conversion overflows (including with an empty query) exit `2` with `invalid date` and a `YYYY-MM-DD` format example on `stderr`; the `agentlog web` `/api/search` endpoint returns HTTP `400`.
 - **`--limit` bounds:** Allowed range is `0..1000000` (`0` returns zero hits; negative values or values above `1000000` exit `2` on `stderr`).
+- **Empty search results (human mode):** Exits `0` with a friendly `No matches` message and a `Try:` suggestion (e.g. broadening filters).
 - **Non-loopback `--host`:** `agentlog web` rejects non-loopback hosts and exits `2` on `stderr`.
 - **Corrupt, unreadable, or locked source files:** Malformed JSON lines and unreadable/locked files inside a valid `--source` directory are skipped, counted in `warnings`, and indexing continues (exit `0`).
 
@@ -374,7 +390,7 @@ Pricing values are expressed in **USD per 1,000,000 tokens**. Built-in estimates
 
 - **100% local & offline:** No uploads, no telemetry, no outbound network requests of any kind.
 - **Read-only source logs:** `agentlog` opens your session transcripts read-only and never modifies or deletes them.
-- **Loopback-only web UI:** `agentlog web` refuses to bind non-loopback addresses (only `127.0.0.1`, `localhost`, and `::1` are permitted) and serves a self-contained HTML page with no external CDN assets.
+- **Loopback-only web UI:** `agentlog web` refuses to bind non-loopback addresses (only `127.0.0.1`, `localhost`, and `::1` are permitted) and serves a self-contained HTML page (`<meta name="viewport">`, inline `<style>`, `<mark>` match highlighting, friendly empty states such as `No matches` / `No results`, visible `fetch` error feedback, and JSON `404` responses on unknown routes) with no external CDN assets.
 - **Zero third-party dependencies:** Easy to audit; runs purely on Python 3.11+ standard library modules.
 
 ---
@@ -385,6 +401,7 @@ Pricing values are expressed in **USD per 1,000,000 tokens**. Built-in estimates
 python -m agentlog --help
 python acceptance/run_ac.py
 python acceptance/run_release_ac.py
+python acceptance/run_ux_ac.py
 python -m unittest discover -s tests
 ```
 
