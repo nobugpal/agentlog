@@ -123,28 +123,35 @@ flowchart LR
   - `never`: disables ANSI colors and emits plain text.
 - **`NO_COLOR` support:** Setting `NO_COLOR=1` disables ANSI styling in `auto` mode.
 - **Strict `--json` purity:** Regardless of `--color`, `FORCE_COLOR`, or `NO_COLOR`, `--json` always writes a single strict JSON document (`allow_nan=False`) to `stdout` with no ANSI escape codes, no icons, and no extra lines.
+- **Control-character sanitization:** ANSI escape sequences and control characters inside source logs are stripped from human-readable terminal output, while `--json` preserves the JSON-escaped raw data.
 - **Legacy Windows encoding fallback (`cp1252` / `ascii`):** When `stdout` cannot encode Unicode icons, human-readable output automatically falls back to ASCII markers (`[ok]`, `[warn]`, `[error]`) without crashing or emitting `?` replacement characters.
 
 ---
 
 ## Real Terminal Examples
 
-All outputs below were captured directly in plain-text mode (`--color never` / non-TTY pipe) against `acceptance/fixtures/sources` and `acceptance/pricing.json`. When run interactively in a TTY (or with `--color always` once UX styling is enabled), `agentlog index` displays a styled summary (`✔` / `⚠`, `sessions`, `messages`, `files`, `warnings`, `elapsed`), `agentlog search` highlights matched terms in ANSI color, and `agentlog stats` renders a colorized breakdown table:
+All outputs below were captured directly in plain-text mode (`--color never` / non-TTY pipe) against `acceptance/fixtures/sources` and `acceptance/pricing.json`. When run interactively in a TTY (or with `--color always`), `agentlog index` displays a styled summary (`✔` / `⚠` instead of `[ok]` / `[warn]`, plus `sessions`, `messages`, `files`, `warnings`, `elapsed`, and `database`), `agentlog search` highlights matched terms in ANSI color (without raw `<mark>` tags), and `agentlog stats` renders a colorized breakdown table:
 
 ````console
-$ agentlog index --source acceptance/fixtures/sources --db /tmp/agentlog.db
-Indexed 4 sessions, 10 messages (1 warnings) -> /tmp/agentlog.db
+$ agentlog --color never index --source acceptance/fixtures/sources --db /tmp/agentlog.db
+[warn] agentlog index complete (with warnings)
+  sessions  4
+  messages  10
+  files     4
+  warnings  1
+  elapsed   61.8 ms
+  database  /tmp/agentlog.db
 
-$ agentlog search "orders" --db /tmp/agentlog.db --limit 3
+$ agentlog --color never search "orders" --db /tmp/agentlog.db --limit 3
 [codex] 2026-12-02T09:15:10.000Z (assistant) /home/dev/shop-api
-  Here is the refunds migration for the <mark>orders</mark> service.
+  Here is the refunds migration for the orders service.
 
 [claude] 2026-12-01T10:00:05.000Z (assistant) /home/dev/shop-api
-  Use this query on the <mark>orders</mark> table:
+  Use this query on the orders table:
 Bash {"command": "psql -c \"SELECT…
 
 [claude] 2026-12-01T10:00:00.000Z (user) /home/dev/shop-api
-  Fix the <mark>orders</mark> query in shop-api: list recent <mark>orders</mark>.
+  Fix the orders query in shop-api: list recent orders.
 ```sql
 SELECT…
   ```
@@ -153,7 +160,7 @@ SELECT…
 
 3 hit(s) for 'orders'
 
-$ agentlog stats --db /tmp/agentlog.db --pricing acceptance/pricing.json
+$ agentlog --color never stats --db /tmp/agentlog.db --pricing acceptance/pricing.json
 tool         sessions messages     input    output   cache_r   cache_w         cost
 -----------------------------------------------------------------------------------
 claude              1        2      1000       500       200       100    $0.010935
@@ -184,9 +191,9 @@ By day:
 
 Errors in human or `--json` mode never print raw Python tracebacks; `stderr` includes actionable `Try:` or `Example:` next-step guidance:
 
-- **No arguments / unknown subcommand:** Running `agentlog` with no subcommand or an unknown command prints `usage:` and `Examples:` to `stderr` and exits `2`.
+- **No arguments / unknown subcommand:** Running `agentlog` with no subcommand prints `usage:` and `Examples:` to `stderr` and exits `2`; an unknown subcommand prints `usage:`, the invalid choice error, and `Try: agentlog --help` to `stderr` and exits `2`.
 - **Missing `--source` path:** `agentlog index` exits `1` with `source not found` and a `Try:` suggestion on `stderr`.
-- **Pricing errors:** If `--pricing` cannot be read, `agentlog stats` exits `1` with `cannot read pricing file` on `stderr`; invalid pricing field types or overflowing rates/costs exit `1` or `2` with a diagnostic + `Example:` JSON snippet on `stderr` and empty `stdout`.
+- **Pricing errors:** If `--pricing` cannot be read or contains invalid JSON/field types/overflowing rates, `agentlog stats` prints `[error] pricing file error: ...` with an `Example:` JSON snippet and `Try:` hint on `stderr`, keeps `stdout` empty, and exits `1` (or `2`).
 - **Invalid `--since` / `--until`:** Unparseable dates or timezone conversion overflows (including with an empty query) exit `2` with `invalid date` and a `YYYY-MM-DD` format example on `stderr`; the `agentlog web` `/api/search` endpoint returns HTTP `400`.
 - **`--limit` bounds:** Allowed range is `0..1000000` (`0` returns zero hits; negative values or values above `1000000` exit `2` on `stderr`).
 - **Empty search results (human mode):** Exits `0` with a friendly `No matches` message and a `Try:` suggestion (e.g. broadening filters).
@@ -206,7 +213,7 @@ Errors in human or `--json` mode never print raw Python tracebacks; `stderr` inc
 
 ### `--json` Output Schemas
 
-**`agentlog index --source acceptance/fixtures/sources --db /tmp/agentlog.db --json`**
+**`agentlog index --source acceptance/fixtures/sources --db /tmp/agentlog.db --json`** *(strictly 3 keys; `files` and `elapsed` appear only in the human summary panel)*
 
 ```json
 {
