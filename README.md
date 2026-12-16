@@ -168,11 +168,14 @@ By day:
 
 `agentlog` is designed as a structured memory and cost-telemetry tool for coding agents. Every data command supports `--json` on `stdout`.
 
-### Error Handling
+### Error & Warning Contract
 
-- Missing `--source` paths, unreadable `--pricing` files, and non-loopback `--host` values exit non-zero with a diagnostic message on `stderr`.
-- Invalid dates passed to `--since` or `--until` are rejected with a non-zero exit code and a message on `stderr`.
-- Malformed JSON lines or unreadable session files inside a valid `--source` directory are skipped and counted in `warnings` without aborting indexing.
+- **Missing `--source` path:** `agentlog index` exits `1` with `source not found` on `stderr`.
+- **Pricing errors:** If `--pricing` cannot be read, `agentlog stats` exits `1` with `cannot read pricing file` on `stderr`; invalid pricing field types or overflowing rates/costs exit `1` or `2` with a diagnostic on `stderr` and empty `stdout`.
+- **Invalid `--since` / `--until`:** Unparseable dates or timezone conversion overflows (including with an empty query) exit `2` with `invalid date` on `stderr`; the `agentlog web` `/api/search` endpoint returns HTTP `400`.
+- **`--limit` bounds:** Allowed range is `0..1000000` (`0` returns zero hits; negative values or values above `1000000` exit `2` on `stderr`).
+- **Non-loopback `--host`:** `agentlog web` rejects non-loopback hosts and exits `2` on `stderr`.
+- **Corrupt, unreadable, or locked source files:** Malformed JSON lines and unreadable/locked files inside a valid `--source` directory are skipped, counted in `warnings`, and indexing continues (exit `0`).
 
 ### CLI Flags Reference
 
