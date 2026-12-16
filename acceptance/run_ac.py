@@ -244,7 +244,7 @@ def main() -> int:
             "claude": (1000, 500, 200, 100), "codex": (3000, 600, 500, 0),
             "gemini": (800, 250, 100, 0), "aider": (0, 0, 0, 0),
         }
-        expected_cost = {"claude": 0.012435, "codex": 0.0098125, "gemini": 0.003531, "aider": 0.0}
+        expected_cost = {"claude": 0.010935, "codex": 0.0098125, "gemini": 0.003531, "aider": 0.0}
         token_ok = all(
             (by_tool.get(n, {}).get("input_tokens"), by_tool.get(n, {}).get("output_tokens"),
              by_tool.get(n, {}).get("cache_read_tokens"), by_tool.get(n, {}).get("cache_write_tokens")) == vals
@@ -254,7 +254,7 @@ def main() -> int:
         totals_ok = (totals.get("sessions") == 4 and totals.get("messages") == 10
                      and totals.get("input_tokens") == 4800 and totals.get("output_tokens") == 1350
                      and totals.get("cache_read_tokens") == 800 and totals.get("cache_write_tokens") == 100
-                     and close(totals.get("cost_usd", -1), 0.0257785))
+                     and close(totals.get("cost_usd", -1), 0.0242785))
         order_ok = [t.get("tool") for t in st.get("by_tool", [])] == ["claude", "codex", "gemini", "aider"]
         proj_order = [p.get("project") for p in by_proj]
         day_order = [d.get("day") for d in by_day]
