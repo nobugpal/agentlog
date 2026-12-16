@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,13 +12,18 @@ _AIDER_START_RE = re.compile(r"^#\s*aider chat started at\s+(\d{4}-\d{2}-\d{2})[
 _CODEX_META_RE = re.compile(r'"type"\s*:\s*"session_meta"')
 
 
-def normalize_ts(value) -> str | None:
-    """Normalize an ISO8601-ish timestamp to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`."""
+def _normalize_ts(value) -> tuple[str | None, int]:
+    """Normalize an ISO8601-ish timestamp to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+
+    Returns (normalized_or_raw, warning_delta). Parse failures and UTC-conversion
+    overflow (e.g. year 1 with a positive offset) fall back to the raw string and
+    count one warning instead of aborting indexing.
+    """
     if value is None:
-        return None
+        return None, 0
     s = str(value).strip()
     if not s:
-        return None
+        return None, 0
     try:
         if s.endswith(("Z", "z")):
             s = s[:-1] + "+00:00"
@@ -27,9 +33,15 @@ def normalize_ts(value) -> str | None:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         dt = dt.astimezone(timezone.utc)
-        return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
-    except ValueError:
-        return s
+        normalized = dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+        return normalized, 0
+    except (ValueError, OverflowError):
+        return str(value).strip(), 1
+
+
+def normalize_ts(value) -> str | None:
+    """Normalize an ISO8601-ish timestamp to UTC `YYYY-MM-DDTHH:MM:SS.mmmZ`."""
+    return _normalize_ts(value)[0]
 
 
 def extract_code_blocks(text: str | None) -> list[str]:
@@ -41,6 +53,34 @@ def extract_code_blocks(text: str | None) -> list[str]:
             code = code[:-1]
         blocks.append(code)
     return blocks
+
+
+_MAX_SQLITE_INT = 2**63 - 1
+
+
+def _as_int(value) -> int:
+    """Coerce a token count defensively; malformed, negative or out-of-range values count as zero."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                return 0
+            number = int(value)
+        elif isinstance(value, str):
+            number = int(value.strip() or 0)
+        else:
+            number = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not 0 <= number <= _MAX_SQLITE_INT:
+        return 0
+    return number
+
+
+def _clamp_add(current: int, value) -> int:
+    """Accumulate a token count, clamping the session total at SQLite's INT64_MAX."""
+    return min(current + _as_int(value), _MAX_SQLITE_INT)
 
 
 def _empty_tokens() -> dict[str, int]:
@@ -119,7 +159,8 @@ def parse_claude(text: str, source_file: str) -> tuple[list[dict], int]:
 
         native_id = str(obj.get("sessionId") or "unknown")
         cwd = obj.get("cwd") or ""
-        ts = normalize_ts(obj.get("timestamp"))
+        ts, bad_ts = _normalize_ts(obj.get("timestamp"))
+        warnings += bad_ts
         sess = sessions.get(native_id)
         if sess is None:
             sess = {
@@ -143,10 +184,10 @@ def parse_claude(text: str, source_file: str) -> tuple[list[dict], int]:
         usage = msg.get("usage")
         if isinstance(usage, dict):
             tok = sess["tokens"]
-            tok["input"] += int(usage.get("input_tokens") or 0)
-            tok["output"] += int(usage.get("output_tokens") or 0)
-            tok["cache_read"] += int(usage.get("cache_read_input_tokens") or 0)
-            tok["cache_write"] += int(usage.get("cache_creation_input_tokens") or 0)
+            tok["input"] = _clamp_add(tok["input"], usage.get("input_tokens"))
+            tok["output"] = _clamp_add(tok["output"], usage.get("output_tokens"))
+            tok["cache_read"] = _clamp_add(tok["cache_read"], usage.get("cache_read_input_tokens"))
+            tok["cache_write"] = _clamp_add(tok["cache_write"], usage.get("cache_creation_input_tokens"))
         sess["messages"].append(_make_message(role, ts or sess["started_at"], body))
 
     result = list(sessions.values())
@@ -186,12 +227,15 @@ def parse_codex(text: str, source_file: str) -> tuple[list[dict], int]:
         payload = obj.get("payload")
         if not isinstance(payload, dict):
             payload = {}
-        ts = normalize_ts(obj.get("timestamp"))
+        ts, bad_ts = _normalize_ts(obj.get("timestamp"))
+        warnings += bad_ts
 
         if typ == "session_meta":
             native_id = str(payload.get("id") or native_id) if (payload.get("id") or native_id) else None
             project = payload.get("cwd") or project
-            started_at = normalize_ts(payload.get("timestamp")) or started_at or ts
+            payload_ts, bad_payload_ts = _normalize_ts(payload.get("timestamp"))
+            warnings += bad_payload_ts
+            started_at = payload_ts or started_at or ts
         elif typ == "turn_context":
             model = payload.get("model") or model
             project = payload.get("cwd") or project
@@ -221,9 +265,9 @@ def parse_codex(text: str, source_file: str) -> tuple[list[dict], int]:
                     if isinstance(ttu, dict):
                         # Cumulative snapshot: keep the last one, never sum snapshots.
                         tokens = {
-                            "input": int(ttu.get("input_tokens") or 0),
-                            "output": int(ttu.get("output_tokens") or 0),
-                            "cache_read": int(ttu.get("cached_input_tokens") or 0),
+                            "input": _as_int(ttu.get("input_tokens")),
+                            "output": _as_int(ttu.get("output_tokens")),
+                            "cache_read": _as_int(ttu.get("cached_input_tokens")),
                             "cache_write": 0,
                         }
 
@@ -266,12 +310,18 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
     """Parse a Gemini CLI single-JSON session file. Returns (sessions, warnings)."""
     native_id = str(data.get("sessionId") or source_file)
     project = str(data.get("projectHash") or data.get("cwd") or "")
-    started_at = normalize_ts(data.get("startTime")) or "1970-01-01T00:00:00.000Z"
+    warnings = 0
+    started_at, bad_start = _normalize_ts(data.get("startTime"))
+    warnings += bad_start
+    started_at = started_at or "1970-01-01T00:00:00.000Z"
     session_model = str(data.get("model") or "")
     tokens = _empty_tokens()
     messages: list[dict] = []
 
-    for msg in data.get("messages") or []:
+    raw_messages = data.get("messages")
+    if not isinstance(raw_messages, list):
+        raw_messages = []
+    for msg in raw_messages:
         if not isinstance(msg, dict):
             continue
         raw_type = msg.get("type")
@@ -279,15 +329,17 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
         body = _gemini_content_text(msg.get("content")).strip()
         if not body:
             continue
-        ts = normalize_ts(msg.get("timestamp")) or started_at
+        msg_ts, bad_msg_ts = _normalize_ts(msg.get("timestamp"))
+        warnings += bad_msg_ts
+        ts = msg_ts or started_at
         msg_model = msg.get("model")
         if msg_model and not session_model:
             session_model = str(msg_model)
         tk = msg.get("tokens")
         if isinstance(tk, dict):
-            tokens["input"] += int(tk.get("input") or 0)
-            tokens["output"] += int(tk.get("output") or 0)
-            tokens["cache_read"] += int(tk.get("cached") or 0)
+            tokens["input"] = _clamp_add(tokens["input"], tk.get("input"))
+            tokens["output"] = _clamp_add(tokens["output"], tk.get("output"))
+            tokens["cache_read"] = _clamp_add(tokens["cache_read"], tk.get("cached"))
         messages.append(_make_message(role, ts, body))
 
     session = {
@@ -300,7 +352,7 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
         "source_file": source_file,
         "messages": messages,
     }
-    return [session], 0
+    return [session], warnings
 
 
 def parse_aider(text: str, source_file: str) -> tuple[list[dict], int]:
@@ -362,19 +414,19 @@ def route_and_parse(path: Path) -> tuple[str | None, tuple[list[dict], int] | No
     source_file = str(path.resolve())
 
     if name.endswith(".chat.history.md"):
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
         return "aider", parse_aider(text, source_file)
 
     if name.endswith(".jsonl"):
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
         if name.startswith("rollout-") or _CODEX_META_RE.search(text):
             return "codex", parse_codex(text, source_file)
         return "claude", parse_claude(text, source_file)
 
     if name.endswith(".json"):
         try:
-            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-        except json.JSONDecodeError:
+            data = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except (json.JSONDecodeError, ValueError):
             return "gemini", ([], 1)
         if isinstance(data, dict) and isinstance(data.get("messages"), list):
             return "gemini", parse_gemini(data, source_file)

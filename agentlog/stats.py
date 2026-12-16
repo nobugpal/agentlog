@@ -1,6 +1,8 @@
 """Token and estimated cost aggregation."""
 from __future__ import annotations
 
+import math
+
 from . import db as dbmod
 from .pricing import cost_usd
 
@@ -34,7 +36,10 @@ def _add(bucket: dict, session, msg_count: int, pricing: dict) -> None:
 
 
 def _finish(bucket: dict) -> dict:
-    bucket["cost_usd"] = round(bucket.pop("cost"), 6)
+    cost = bucket.pop("cost")
+    if not math.isfinite(cost):
+        raise ValueError("cost out of range while aggregating statistics")
+    bucket["cost_usd"] = round(cost, 6)
     return bucket
 
 
