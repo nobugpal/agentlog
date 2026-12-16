@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -74,12 +75,27 @@ def _iter_files(source: Path):
     return sorted(p for p in source.rglob("*") if p.is_file())
 
 
+def _norm_path(path: str | Path) -> str:
+    """Normalize a path for cross-platform comparison (Windows case-insensitive)."""
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _under_root(file_key: str, root: Path) -> bool:
+    """Whether an indexed file path belongs to a scanned source root."""
+    candidate = _norm_path(file_key)
+    root_norm = _norm_path(root)
+    if candidate == root_norm:
+        return True
+    return root.is_dir() and candidate.startswith(root_norm + os.sep)
+
+
 def index_sources(db_path: str | Path, sources: list[str]) -> dict[str, int]:
     """Scan sources and (re)build the index. Raises FileNotFoundError for missing sources."""
     resolved = [Path(s).expanduser() for s in sources]
     for source in resolved:
         if not source.exists():
             raise FileNotFoundError(str(source))
+    roots = [source.resolve() for source in resolved]
 
     conn = connect(db_path)
     total_sessions = 0
@@ -98,6 +114,10 @@ def index_sources(db_path: str | Path, sources: list[str]) -> dict[str, int]:
                 except OSError:
                     tool, parsed = None, None
                 if tool is None or parsed is None:
+                    # A file that no longer routes to an adapter must not leave stale rows.
+                    with conn:
+                        conn.execute("DELETE FROM messages WHERE source_file = ?", (file_key,))
+                        conn.execute("DELETE FROM sessions WHERE source_file = ?", (file_key,))
                     continue
                 sessions, warnings = parsed
                 total_warnings += warnings
@@ -106,10 +126,12 @@ def index_sources(db_path: str | Path, sources: list[str]) -> dict[str, int]:
                     conn.execute("DELETE FROM messages WHERE source_file = ?", (file_key,))
                     conn.execute("DELETE FROM sessions WHERE source_file = ?", (file_key,))
                     for sess in sessions:
-                        session_id = f"{sess['tool']}:{sess['native_id']}"
+                        # Globally unique session ID: same native session id in two files
+                        # must remain two independent sessions.
+                        session_id = f"{sess['tool']}:{file_key}:{sess['native_id']}"
                         tok = sess["tokens"]
                         conn.execute(
-                            """INSERT OR REPLACE INTO sessions
+                            """INSERT INTO sessions
                                (id, tool, project, model, source_file, started_at,
                                 input_tokens, output_tokens, cache_read, cache_write)
                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -144,6 +166,22 @@ def index_sources(db_path: str | Path, sources: list[str]) -> dict[str, int]:
                             )
                         total_sessions += 1
                         total_messages += len(sess["messages"])
+
+        # Prune rows whose source files disappeared, but only under the roots scanned here.
+        existing_files = {
+            row[0]
+            for row in conn.execute(
+                "SELECT source_file FROM messages UNION SELECT source_file FROM sessions"
+            ).fetchall()
+        }
+        present_norm = {_norm_path(f) for f in seen_files}
+        with conn:
+            for db_file in existing_files:
+                if _norm_path(db_file) in present_norm:
+                    continue
+                if any(_under_root(db_file, root) for root in roots):
+                    conn.execute("DELETE FROM messages WHERE source_file = ?", (db_file,))
+                    conn.execute("DELETE FROM sessions WHERE source_file = ?", (db_file,))
     finally:
         conn.close()
 
