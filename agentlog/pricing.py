@@ -50,14 +50,41 @@ def load_pricing(path: str | None) -> dict[str, dict[str, float]]:
     return _validate_pricing(data, path)
 
 
+def _rate(rates: dict, field: str, model: str) -> float:
+    value = rates.get(field, 0) or 0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"cost out of range or invalid rate: model {model!r} field {field!r} must be a finite non-negative number"
+        )
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise ValueError(
+            f"cost out of range: model {model!r} field {field!r} is too large ({value!r})"
+        ) from exc
+    if not math.isfinite(numeric) or numeric < 0:
+        raise ValueError(
+            f"cost out of range or invalid rate: model {model!r} field {field!r} must be a finite non-negative number"
+        )
+    return numeric
+
+
 def cost_usd(tokens: dict[str, int], model: str, pricing: dict[str, dict[str, float]]) -> float:
-    """Estimated cost in USD for the given token counts and model."""
+    """Estimated cost in USD for the given token counts and model.
+
+    Raises ValueError when a rate or the resulting cost is not finite (never emits Infinity/NaN).
+    """
     p = pricing.get(model) if pricing else None
     if not isinstance(p, dict):
         return 0.0
-    return (
-        tokens.get("input", 0) * float(p.get("input", 0) or 0)
-        + tokens.get("output", 0) * float(p.get("output", 0) or 0)
-        + tokens.get("cache_read", 0) * float(p.get("cache_read", 0) or 0)
-        + tokens.get("cache_write", 0) * float(p.get("cache_write", 0) or 0)
-    ) / 1_000_000
+    total = 0.0
+    for field in _RATE_FIELDS:
+        count = int(tokens.get(field, 0) or 0)
+        if count:
+            total += count * _rate(p, field, model)
+    result = total / 1_000_000
+    if not math.isfinite(result):
+        raise ValueError(
+            f"cost out of range for model {model!r}: token counts times rates exceed float range"
+        )
+    return result

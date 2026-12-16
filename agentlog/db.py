@@ -112,6 +112,8 @@ def index_sources(db_path: str | Path, sources: list[str]) -> dict[str, int]:
                 try:
                     tool, parsed = adapters.route_and_parse(path)
                 except OSError:
+                    # Unreadable/locked source file: count a warning and keep scanning.
+                    total_warnings += 1
                     tool, parsed = None, None
                 if tool is None or parsed is None:
                     # A file that no longer routes to an adapter must not leave stale rows.
