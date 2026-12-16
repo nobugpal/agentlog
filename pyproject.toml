@@ -7,8 +7,16 @@ name = "agentlog"
 version = "0.1.0"
 description = "100% local, offline search and token/cost statistics for AI coding assistant session logs"
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
 
 [project.scripts]
 agentlog = "agentlog.cli:main"

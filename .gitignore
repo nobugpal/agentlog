@@ -1,5 +1,9 @@
-acceptance/__pycache__/
 __pycache__/
 *.pyc
 .venv/
+*.db
 index.db
+dist/
+build/
+*.egg-info/
+acceptance/__pycache__/

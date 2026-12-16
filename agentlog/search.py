@@ -58,7 +58,7 @@ def search_messages(
         clauses.append("m.ts <= ?")
         params.append(until_ts)
 
-    limit_value = 20 if limit is None else int(limit)
+    limit_value = 20 if limit is None else max(0, int(limit))
     sql = f"""
         SELECT m.tool, m.project, m.session_id, m.ts AS timestamp, m.role,
                snippet(messages_fts, 0, '<mark>', '</mark>', '…', 12) AS snippet,
