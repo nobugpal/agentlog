@@ -119,7 +119,7 @@ flowchart LR
 
 All outputs below were captured directly from running `agentlog` against the repository's sample fixtures (`acceptance/fixtures/sources` and `acceptance/pricing.json`):
 
-```console
+````console
 $ agentlog index --source acceptance/fixtures/sources --db /tmp/agentlog.db
 Indexed 4 sessions, 10 messages (1 warnings) -> /tmp/agentlog.db
 
@@ -160,13 +160,19 @@ By day:
   2026-12-01  sessions=1 messages=2 cost=$0.010935
   2026-12-02  sessions=1 messages=2 cost=$0.009813
   2026-12-03  sessions=2 messages=6 cost=$0.003531
-```
+````
 
 ---
 
 ## For AI Agents
 
-`agentlog` is designed as a structured memory and cost-telemetry tool for coding agents. Every data command supports `--json` on `stdout` (with errors written to `stderr` and non-zero exit codes on invalid input).
+`agentlog` is designed as a structured memory and cost-telemetry tool for coding agents. Every data command supports `--json` on `stdout`.
+
+### Error Handling
+
+- Missing `--source` paths, unreadable `--pricing` files, and non-loopback `--host` values exit non-zero with a diagnostic message on `stderr`.
+- Invalid dates passed to `--since` or `--until` are rejected with a non-zero exit code and a message on `stderr`.
+- Malformed JSON lines or unreadable session files inside a valid `--source` directory are skipped and counted in `warnings` without aborting indexing.
 
 ### CLI Flags Reference
 
@@ -180,6 +186,16 @@ By day:
 > **Query behavior:** Terms in `<query>` are whitespace-separated, safely quoted, and ANDed together in FTS5 (characters like `)`, `"`, or `OR` never cause syntax errors). `--project` is a case-sensitive substring match. Date-only `--until YYYY-MM-DD` includes the entire UTC day.
 
 ### `--json` Output Schemas
+
+**`agentlog index --source acceptance/fixtures/sources --db /tmp/agentlog.db --json`**
+
+```json
+{
+  "sessions": 4,
+  "messages": 10,
+  "warnings": 1
+}
+```
 
 **`agentlog search "orders" --tool claude --limit 1 --json`**
 
@@ -202,7 +218,7 @@ By day:
 }
 ```
 
-**`agentlog stats --json`**
+**`agentlog stats --db /tmp/agentlog.db --pricing acceptance/pricing.json --json`**
 
 ```json
 {
@@ -225,6 +241,36 @@ By day:
       "cache_read_tokens": 200,
       "cache_write_tokens": 100,
       "cost_usd": 0.010935
+    },
+    {
+      "tool": "codex",
+      "sessions": 1,
+      "messages": 2,
+      "input_tokens": 3000,
+      "output_tokens": 600,
+      "cache_read_tokens": 500,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.009813
+    },
+    {
+      "tool": "gemini",
+      "sessions": 1,
+      "messages": 2,
+      "input_tokens": 800,
+      "output_tokens": 250,
+      "cache_read_tokens": 100,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.003531
+    },
+    {
+      "tool": "aider",
+      "sessions": 1,
+      "messages": 4,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.0
     }
   ],
   "by_project": [
@@ -237,6 +283,26 @@ By day:
       "cache_read_tokens": 700,
       "cache_write_tokens": 100,
       "cost_usd": 0.020748
+    },
+    {
+      "project": "abc123",
+      "sessions": 1,
+      "messages": 2,
+      "input_tokens": 800,
+      "output_tokens": 250,
+      "cache_read_tokens": 100,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.003531
+    },
+    {
+      "project": "my-scripts",
+      "sessions": 1,
+      "messages": 4,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.0
     }
   ],
   "by_day": [
@@ -249,6 +315,26 @@ By day:
       "cache_read_tokens": 200,
       "cache_write_tokens": 100,
       "cost_usd": 0.010935
+    },
+    {
+      "day": "2026-12-02",
+      "sessions": 1,
+      "messages": 2,
+      "input_tokens": 3000,
+      "output_tokens": 600,
+      "cache_read_tokens": 500,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.009813
+    },
+    {
+      "day": "2026-12-03",
+      "sessions": 2,
+      "messages": 6,
+      "input_tokens": 800,
+      "output_tokens": 250,
+      "cache_read_tokens": 100,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.003531
     }
   ]
 }
