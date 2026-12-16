@@ -43,6 +43,14 @@ def extract_code_blocks(text: str | None) -> list[str]:
     return blocks
 
 
+def _as_int(value) -> int:
+    """Coerce a token count defensively; malformed values count as zero."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _empty_tokens() -> dict[str, int]:
     return {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
 
@@ -143,10 +151,10 @@ def parse_claude(text: str, source_file: str) -> tuple[list[dict], int]:
         usage = msg.get("usage")
         if isinstance(usage, dict):
             tok = sess["tokens"]
-            tok["input"] += int(usage.get("input_tokens") or 0)
-            tok["output"] += int(usage.get("output_tokens") or 0)
-            tok["cache_read"] += int(usage.get("cache_read_input_tokens") or 0)
-            tok["cache_write"] += int(usage.get("cache_creation_input_tokens") or 0)
+            tok["input"] += _as_int(usage.get("input_tokens"))
+            tok["output"] += _as_int(usage.get("output_tokens"))
+            tok["cache_read"] += _as_int(usage.get("cache_read_input_tokens"))
+            tok["cache_write"] += _as_int(usage.get("cache_creation_input_tokens"))
         sess["messages"].append(_make_message(role, ts or sess["started_at"], body))
 
     result = list(sessions.values())
@@ -221,9 +229,9 @@ def parse_codex(text: str, source_file: str) -> tuple[list[dict], int]:
                     if isinstance(ttu, dict):
                         # Cumulative snapshot: keep the last one, never sum snapshots.
                         tokens = {
-                            "input": int(ttu.get("input_tokens") or 0),
-                            "output": int(ttu.get("output_tokens") or 0),
-                            "cache_read": int(ttu.get("cached_input_tokens") or 0),
+                            "input": _as_int(ttu.get("input_tokens")),
+                            "output": _as_int(ttu.get("output_tokens")),
+                            "cache_read": _as_int(ttu.get("cached_input_tokens")),
                             "cache_write": 0,
                         }
 
@@ -271,7 +279,10 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
     tokens = _empty_tokens()
     messages: list[dict] = []
 
-    for msg in data.get("messages") or []:
+    raw_messages = data.get("messages")
+    if not isinstance(raw_messages, list):
+        raw_messages = []
+    for msg in raw_messages:
         if not isinstance(msg, dict):
             continue
         raw_type = msg.get("type")
@@ -285,9 +296,9 @@ def parse_gemini(data: dict, source_file: str) -> tuple[list[dict], int]:
             session_model = str(msg_model)
         tk = msg.get("tokens")
         if isinstance(tk, dict):
-            tokens["input"] += int(tk.get("input") or 0)
-            tokens["output"] += int(tk.get("output") or 0)
-            tokens["cache_read"] += int(tk.get("cached") or 0)
+            tokens["input"] += _as_int(tk.get("input"))
+            tokens["output"] += _as_int(tk.get("output"))
+            tokens["cache_read"] += _as_int(tk.get("cached"))
         messages.append(_make_message(role, ts, body))
 
     session = {
@@ -362,19 +373,19 @@ def route_and_parse(path: Path) -> tuple[str | None, tuple[list[dict], int] | No
     source_file = str(path.resolve())
 
     if name.endswith(".chat.history.md"):
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
         return "aider", parse_aider(text, source_file)
 
     if name.endswith(".jsonl"):
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
         if name.startswith("rollout-") or _CODEX_META_RE.search(text):
             return "codex", parse_codex(text, source_file)
         return "claude", parse_claude(text, source_file)
 
     if name.endswith(".json"):
         try:
-            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-        except json.JSONDecodeError:
+            data = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except (json.JSONDecodeError, ValueError):
             return "gemini", ([], 1)
         if isinstance(data, dict) and isinstance(data.get("messages"), list):
             return "gemini", parse_gemini(data, source_file)

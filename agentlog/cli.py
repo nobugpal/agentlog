@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
+from . import __version__
 from . import db as dbmod
 from .pricing import load_pricing
 from .search import search_messages
@@ -13,6 +15,15 @@ from .stats import compute_stats
 from .web import run_web
 
 DEFAULT_DB = str(Path.home() / ".agentlog" / "index.db")
+
+
+def _configure_stdio() -> None:
+    """Never crash on console encodings that cannot represent session text (Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError):
+            pass
 
 
 def _default_sources() -> list[str]:
@@ -98,6 +109,12 @@ def build_parser() -> argparse.ArgumentParser:
             "session logs (Claude Code, Codex CLI, Gemini CLI, Aider)."
         ),
     )
+    parser.add_argument(
+        "--version", "-V",
+        action="version",
+        version=f"agentlog {__version__}",
+        help="Show version and exit",
+    )
     sub = parser.add_subparsers(dest="command", metavar="{index,search,stats,web}")
 
     p_index = sub.add_parser("index", help="Scan session logs and build the local SQLite FTS5 index")
@@ -107,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_search = sub.add_parser("search", help="Full-text search indexed sessions")
     p_search.add_argument("query", help="Search query (whitespace-separated terms are ANDed)")
-    p_search.add_argument("--db", default=DEFAULT_DB)
+    p_search.add_argument("--db", default=DEFAULT_DB, help="Path to the SQLite index (default: ~/.agentlog/index.db)")
     p_search.add_argument("--tool", choices=["claude", "codex", "gemini", "aider"], help="Exact tool filter")
     p_search.add_argument("--project", help="Case-sensitive project substring filter")
     p_search.add_argument("--since", help="Start bound (YYYY-MM-DD or ISO8601, UTC)")
@@ -116,12 +133,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
     p_stats = sub.add_parser("stats", help="Show token usage and estimated cost statistics")
-    p_stats.add_argument("--db", default=DEFAULT_DB)
+    p_stats.add_argument("--db", default=DEFAULT_DB, help="Path to the SQLite index (default: ~/.agentlog/index.db)")
     p_stats.add_argument("--pricing", help="Custom pricing JSON file (USD per 1M tokens)")
     p_stats.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
     p_web = sub.add_parser("web", help="Serve the local single-page dashboard (loopback only)")
-    p_web.add_argument("--db", default=DEFAULT_DB)
+    p_web.add_argument("--db", default=DEFAULT_DB, help="Path to the SQLite index (default: ~/.agentlog/index.db)")
     p_web.add_argument("--port", type=int, default=8765, help="Port (0 lets the OS pick a free port)")
     p_web.add_argument("--host", default="127.0.0.1", help="Loopback host to bind (default: 127.0.0.1)")
 
@@ -129,53 +146,60 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "index":
-        sources = args.source if args.source else _default_sources()
-        try:
-            result = dbmod.index_sources(args.db, sources)
-        except FileNotFoundError as exc:
-            print(f"error: source not found: {exc}", file=sys.stderr)
-            return 1
-        if args.json:
-            print(json.dumps(result))
-        else:
-            _print_index_human(result, args.db)
-        return 0
+    try:
+        if args.command == "index":
+            sources = args.source if args.source else _default_sources()
+            try:
+                result = dbmod.index_sources(args.db, sources)
+            except FileNotFoundError as exc:
+                print(f"error: source not found: {exc}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(result))
+            else:
+                _print_index_human(result, args.db)
+            return 0
 
-    if args.command == "search":
-        result = search_messages(
-            args.db,
-            args.query,
-            tool=args.tool,
-            project=args.project,
-            since=args.since,
-            until=args.until,
-            limit=args.limit,
-        )
-        if args.json:
-            print(json.dumps(result, ensure_ascii=False))
-        else:
-            _print_search_human(result)
-        return 0
+        if args.command == "search":
+            if args.limit < 0:
+                parser.error("argument --limit: must be >= 0")
+            result = search_messages(
+                args.db,
+                args.query,
+                tool=args.tool,
+                project=args.project,
+                since=args.since,
+                until=args.until,
+                limit=args.limit,
+            )
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                _print_search_human(result)
+            return 0
 
-    if args.command == "stats":
-        try:
-            pricing = load_pricing(args.pricing)
-        except (OSError, ValueError) as exc:
-            print(f"error: cannot read pricing file: {exc}", file=sys.stderr)
-            return 1
-        stats = compute_stats(args.db, pricing)
-        if args.json:
-            print(json.dumps(stats))
-        else:
-            _print_stats_human(stats)
-        return 0
+        if args.command == "stats":
+            try:
+                pricing = load_pricing(args.pricing)
+            except (OSError, ValueError) as exc:
+                print(f"error: cannot read pricing file: {exc}", file=sys.stderr)
+                return 1
+            stats = compute_stats(args.db, pricing)
+            if args.json:
+                print(json.dumps(stats))
+            else:
+                _print_stats_human(stats)
+            return 0
 
-    if args.command == "web":
-        return run_web(args.db, host=args.host, port=args.port)
+        if args.command == "web":
+            return run_web(args.db, host=args.host, port=args.port)
+    except (sqlite3.Error, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     parser.print_help()
     return 0

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -49,6 +50,7 @@ INDEX_HTML = """<!doctype html>
   <input name="project" id="project" placeholder="project contains">
   <input name="since" id="since" placeholder="since YYYY-MM-DD">
   <input name="until" id="until" placeholder="until YYYY-MM-DD">
+  <input name="limit" id="limit" type="number" min="0" placeholder="limit (default 20)">
   <button type="submit">Search</button>
 </form>
 <div id="status" class="sub"></div>
@@ -60,10 +62,16 @@ const form = document.getElementById('search-form');
 const results = document.getElementById('results');
 const statusEl = document.getElementById('status');
 function esc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 function snippetHtml(s) {
   return esc(s).replace(/&lt;mark&gt;/g, '<mark>').replace(/&lt;\\/mark&gt;/g, '</mark>');
+}
+async function getJson(url) {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  return resp.json();
 }
 async function runSearch() {
   const params = new URLSearchParams();
@@ -71,31 +79,39 @@ async function runSearch() {
     if (el.name && el.value.trim()) params.set(el.name, el.value.trim());
   }
   statusEl.textContent = 'Searching…';
-  const resp = await fetch('/api/search?' + params.toString());
-  const data = await resp.json();
-  statusEl.textContent = data.count + ' hit(s) for ' + JSON.stringify(data.query);
-  results.innerHTML = data.hits.map(h =>
-    '<div class="hit"><div class="meta">[' + esc(h.tool) + '] ' + esc(h.timestamp) +
-    ' · ' + esc(h.role) + ' · ' + esc(h.project) + '</div><div class="snippet">' +
-    snippetHtml(h.snippet) + '</div>' +
-    (h.code_blocks || []).map(b => '<pre>' + esc(b) + '</pre>').join('') +
-    '</div>'
-  ).join('');
+  try {
+    const data = await getJson('/api/search?' + params.toString());
+    statusEl.textContent = data.count + ' hit(s) for ' + JSON.stringify(data.query);
+    results.innerHTML = data.hits.map(h =>
+      '<div class="hit"><div class="meta">[' + esc(h.tool) + '] ' + esc(h.timestamp) +
+      ' · ' + esc(h.role) + ' · ' + esc(h.project) + '</div><div class="snippet">' +
+      snippetHtml(h.snippet) + '</div>' +
+      (h.code_blocks || []).map(b => '<pre>' + esc(b) + '</pre>').join('') +
+      '</div>'
+    ).join('');
+  } catch (err) {
+    statusEl.textContent = 'Search failed: ' + err.message;
+    results.innerHTML = '';
+  }
 }
 form.addEventListener('submit', ev => { ev.preventDefault(); runSearch(); });
 async function loadStats() {
-  const resp = await fetch('/api/stats');
-  const data = await resp.json();
-  const rows = data.by_tool.map(t =>
-    '<tr><td>' + esc(t.tool) + '</td><td>' + t.sessions + '</td><td>' + t.messages +
-    '</td><td>' + t.input_tokens + '</td><td>' + t.output_tokens +
-    '</td><td>$' + Number(t.cost_usd).toFixed(6) + '</td></tr>'
-  ).join('');
-  document.getElementById('stats').innerHTML =
-    '<table><thead><tr><th>tool</th><th>sessions</th><th>messages</th><th>input</th>' +
-    '<th>output</th><th>est. cost</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-    '<p class="sub">Total estimated cost: $' + Number(data.totals.cost_usd).toFixed(6) +
-    ' · ' + data.totals.sessions + ' sessions · ' + data.totals.messages + ' messages</p>';
+  const statsEl = document.getElementById('stats');
+  try {
+    const data = await getJson('/api/stats');
+    const rows = data.by_tool.map(t =>
+      '<tr><td>' + esc(t.tool) + '</td><td>' + esc(t.sessions) + '</td><td>' + esc(t.messages) +
+      '</td><td>' + esc(t.input_tokens) + '</td><td>' + esc(t.output_tokens) +
+      '</td><td>$' + Number(t.cost_usd).toFixed(6) + '</td></tr>'
+    ).join('');
+    statsEl.innerHTML =
+      '<table><thead><tr><th>tool</th><th>sessions</th><th>messages</th><th>input</th>' +
+      '<th>output</th><th>est. cost</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="sub">Total estimated cost: $' + Number(data.totals.cost_usd).toFixed(6) +
+      ' · ' + esc(data.totals.sessions) + ' sessions · ' + esc(data.totals.messages) + ' messages</p>';
+  } catch (err) {
+    statsEl.textContent = 'Failed to load stats: ' + err.message;
+  }
 }
 loadStats();
 </script>
@@ -131,19 +147,27 @@ def make_handler(db_path: str):
                     limit = int(limit_raw) if limit_raw else 20
                 except ValueError:
                     limit = 20
-                payload = search_messages(
-                    db_path,
-                    one("q") or "",
-                    tool=one("tool") or None,
-                    project=one("project") or None,
-                    since=one("since") or None,
-                    until=one("until") or None,
-                    limit=limit,
-                )
+                try:
+                    payload = search_messages(
+                        db_path,
+                        one("q") or "",
+                        tool=one("tool") or None,
+                        project=one("project") or None,
+                        since=one("since") or None,
+                        until=one("until") or None,
+                        limit=limit,
+                    )
+                except (sqlite3.Error, OSError) as exc:
+                    self._send(500, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
+                    return
                 self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
                 return
             if parsed.path == "/api/stats":
-                payload = compute_stats(db_path, DEFAULT_PRICING)
+                try:
+                    payload = compute_stats(db_path, DEFAULT_PRICING)
+                except (sqlite3.Error, OSError) as exc:
+                    self._send(500, json.dumps({"error": str(exc)}), "application/json; charset=utf-8")
+                    return
                 self._send(200, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
                 return
             self._send(404, "not found", "text/plain; charset=utf-8")
@@ -163,8 +187,19 @@ def run_web(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> int:
             flush=True,
         )
         return 2
+    if not isinstance(port, int) or not 0 <= port <= 65535:
+        print(
+            f"error: invalid port {port!r}; expected an integer in 0..65535",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
     bind_host = "::1" if host == "::1" else "127.0.0.1"
-    server = ThreadingHTTPServer((bind_host, int(port)), make_handler(db_path))
+    try:
+        server = ThreadingHTTPServer((bind_host, int(port)), make_handler(db_path))
+    except OSError as exc:
+        print(f"error: cannot bind {bind_host}:{port}: {exc}", file=sys.stderr, flush=True)
+        return 1
     actual_port = server.server_address[1]
     display_host = f"[{bind_host}]" if ":" in bind_host else bind_host
     print(f"agentlog web: http://{display_host}:{actual_port}", flush=True)
